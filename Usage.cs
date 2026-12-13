@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Linq;
 using System.Collections.Generic;
 using System.Drawing;
@@ -84,6 +86,7 @@ sealed class Usage {
             var data=new JavaScriptSerializer().Deserialize<List<Record>>(File.ReadAllText(path));
             if (data==null || data.Any(r=>r==null || r.Key==null || r.Name==null)) throw new InvalidDataException();
             Rows=data;
+            foreach(var row in Rows) if(Regex.IsMatch(row.Name,@"^窗口\s*\d+$")) row.Name="";
         } catch { Warning="旧记录无法读取，已保留原文件。本次只在内存中记录。"; }
     }
     public static Usage Load() {
@@ -103,18 +106,38 @@ sealed class Usage {
     Record Get(string key) {
         var r=Rows.Find(x=>x.Key==key);
         if (r==null) {
-            r=new Record { Key=key,Name=key=="?"?"未分配":"窗口 "+(1+Rows.Count(x=>x.Key!="?")),Seen=DateTime.Now.Ticks };
+            r=new Record { Key=key,Name=key=="?"?"未分配":"",Seen=DateTime.Now.Ticks };
             Rows.Add(r);
         }
         return r;
     }
+    readonly Dictionary<string,string> captions=new Dictionary<string,string>();
+    public void Caption(string raw) {
+        if (current==null) return;
+        string title=Regex.Replace(raw.Trim(),@"^(Codex|ChatGPT)\s+[-–—|·]\s+|\s+[-–—|·]\s+(Codex|ChatGPT)$","",RegexOptions.IgnoreCase).Trim();
+        if (Regex.IsMatch(title,@"^(ChatGPT|Codex|OpenAI Codex|ChatGPT Codex|ChatGPT Work|ChatGPT Desktop)$",RegexOptions.IgnoreCase)) title="";
+        string prior;
+        if (!captions.TryGetValue(current,out prior) || title!=prior) { captions[current]=title; Revision++; }
+    }
+    public string Title(Record r) {
+        if (!String.IsNullOrWhiteSpace(r.Name)) return r.Name;
+        string text;
+        if (captions.TryGetValue(r.Key,out text) && !String.IsNullOrWhiteSpace(text)) return text;
+        foreach (var l in r.Links.OrderByDescending(x=>x.Stamp)) {
+            var t=Threads.Find(x=>x.Id==l.Id);
+            if(t!=null && !String.IsNullOrWhiteSpace(t.Name) && !t.Name.StartsWith("对话 · ")) return t.Name;
+        }
+        if (r.Links.Count==0) return "待关联对话";
+        var id=r.Links.OrderByDescending(x=>x.Stamp).First().Id;
+        return "对话 · "+id.Substring(Math.Max(0,id.Length-8));
+    }
     public string ActiveName {
-        get { return current==null ? "" : Get(current).Name; }
+        get { return current==null ? "" : Title(Get(current)); }
     }
     public bool IsActive(Record row) { return row.Key==current; }
     public bool Rename(Record row,string name) {
-        if (row.Key=="?" || String.IsNullOrWhiteSpace(name) || name.Length>24 ||
-            name=="未分配" || Rows.Any(r=>r!=row && r.Name==name)) return false;
+        if (row.Key=="?" || name.Length>24 ||
+            name=="未分配" || (name!="" && Rows.Any(r=>r!=row && r.Name==name))) return false;
         row.Name=name; Save(); return true;
     }
     public void Focus(string key) {
@@ -146,8 +169,8 @@ sealed class Usage {
     public string Summary() {
         if (current==null) return "窗口用量";
         var r=Get(current);
-        string label=r.Name.Length>7 ? r.Name.Substring(0,6)+"…" : r.Name;
-        return label+" 估算   5h "+Fmt(r.Five)+"   周 "+Fmt(r.Week);
+        string label="估算";
+        return label+"   5h "+Fmt(r.Five)+"   周 "+Fmt(r.Week);
     }
     static Quota Sample(DateTime t,int n,int a,int b) {
         return new Quota {Stamp=t.AddSeconds(n), Five=new Window {Left=a,Reset=t.AddHours(2)},
@@ -186,11 +209,46 @@ sealed class Usage {
         var saved=new Usage(path);
         if (saved.Get("A").Tokens!=null || saved.Get("B").Tokens!=765 || saved.Get("B").Last!=390)
             throw new Exception("stored totals");
+        bb.Name="旧对话"; cc.Name="新对话";
+        if(v.ActiveName!="新对话" || v.Title(v.Get("A"))!="代码") throw new Exception("latest title");
+        v.Caption("切换后的对话 - Codex");
+        if(v.ActiveName!="切换后的对话") throw new Exception("caption");
+        v.Caption("ChatGPT");
+        if(v.ActiveName!="新对话") throw new Exception("generic caption");
         File.Delete(path);
     }
 }
 
+static class LocalTitles {
+    const string Lib="winsqlite3.dll";
+    [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_open_v2(byte[] file,out IntPtr db,int flags,IntPtr vfs);
+    [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_prepare_v2(IntPtr db,byte[] sql,int size,out IntPtr stmt,IntPtr tail);
+    [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_step(IntPtr stmt);
+    [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] static extern IntPtr sqlite3_column_text16(IntPtr stmt,int i);
+    [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_finalize(IntPtr stmt);
+    [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_close(IntPtr db);
+    public static void Add(string home,Dictionary<string,string> titles) {
+        IntPtr db=IntPtr.Zero,stmt=IntPtr.Zero;
+        try {
+            if(!Directory.Exists(home)) return;
+            string path=Directory.GetFiles(home,"state_*.sqlite").OrderByDescending(x=>File.GetLastWriteTimeUtc(x)).FirstOrDefault();
+            if(path==null || sqlite3_open_v2(Encoding.UTF8.GetBytes(path+"\0"),out db,1,IntPtr.Zero)!=0) return;
+            byte[] sql=Encoding.UTF8.GetBytes("SELECT id,title FROM threads WHERE title<>'' ORDER BY updated_at DESC LIMIT 1000\0");
+            if(sqlite3_prepare_v2(db,sql,-1,out stmt,IntPtr.Zero)!=0) return;
+            while(sqlite3_step(stmt)==100) {
+                string id=Marshal.PtrToStringUni(sqlite3_column_text16(stmt,0));
+                string title=Marshal.PtrToStringUni(sqlite3_column_text16(stmt,1));
+                if(!String.IsNullOrEmpty(id) && !String.IsNullOrWhiteSpace(title) && !titles.ContainsKey(id)) titles[id]=title;
+            }
+        } catch(Exception) { /* Optional on older Windows or different Codex schemas. */ }
+        finally { if(stmt!=IntPtr.Zero) sqlite3_finalize(stmt); if(db!=IntPtr.Zero) sqlite3_close(db); }
+    }
+}
+
 sealed class ThreadTotal {
+    public ThreadTotal CopyWithName(string title) {
+        var copy=(ThreadTotal)MemberwiseClone(); copy.Name=title; return copy;
+    }
     public string Id,Name;
     public long Total,Input,Output,Cached;
     public long? Last;
@@ -226,6 +284,7 @@ sealed class ThreadTotal {
                 if (!String.IsNullOrEmpty(id) && !String.IsNullOrWhiteSpace(name)) titles[id]=name;
             } catch { }
         }
+        LocalTitles.Add(home,titles);
         var byId=new Dictionary<string,ThreadTotal>();
         foreach (var sub in new []{"sessions","archived_sessions"}) {
             string dir=Path.Combine(home,sub);
@@ -237,13 +296,13 @@ sealed class ThreadTotal {
                 string id=stem.Substring(Math.Max(0,stem.Length-36));
                 string title;
                 if (!titles.TryGetValue(id,out title)) title="对话 · "+id.Substring(Math.Max(0,id.Length-8));
+                title=Regex.Replace(title,@"\s+"," ").Trim();
                 try {
                     CachedRow hit;
                     if (cache.TryGetValue(f.FullName,out hit) && hit.Size==f.Length && hit.Time==f.LastWriteTimeUtc.Ticks) {
                         ThreadTotal seen;
                         if (hit.Row!=null && (!byId.TryGetValue(id,out seen) || hit.Row.Stamp>seen.Stamp)) {
-                            hit.Row.Name=title;
-                            byId[id]=hit.Row;
+                            byId[id]=hit.Row.CopyWithName(title);
                         }
                         continue;
                     }
@@ -282,12 +341,12 @@ sealed class Details : Form {
     readonly Label note=new Label {Dock=DockStyle.Bottom,Height=70,Padding=new Padding(12,8,12,4)};
     readonly ListView windows=Grid(), threads=Grid();
     readonly Button assign=new Button{Text="关联对话…",Dock=DockStyle.Right,Width=112};
-    readonly Label guide=new Label{Text="选中窗口可指定一个或多个对话。双击窗口名可改名。",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};
+    readonly Label guide=new Label{Text="选中窗口可指定一个或多个对话。双击可自定义名称，留空恢复对话标题。",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};
     void Assign() {
         if (windows.SelectedItems.Count!=1) return;
         var record=(Usage.Record)windows.SelectedItems[0].Tag;
         if (record.Key=="?") return;
-        using (var f=new Form{Text="关联对话 · "+record.Name,ClientSize=new Size(595,388),StartPosition=FormStartPosition.CenterParent,
+        using (var f=new Form{Text="关联对话 · "+usage.Title(record),ClientSize=new Size(595,388),StartPosition=FormStartPosition.CenterParent,
             Font=Font,MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog}) {
             var text=new Label{Text="选中的对话将计入这个窗口。已关联其他窗口的对话会转移到这里。",Left=15,Top=14,Width=568,Height=25};
             var list=new CheckedListBox {Left=15,Top=45,Width=565,Height=264,CheckOnClick=true,HorizontalScrollbar=true};
@@ -296,7 +355,7 @@ sealed class Details : Form {
                 var owner=usage.Rows.Find(r=>r.Links.Any(l=>l.Id==t.Id));
                 ids.Add(t.Id);
                 list.Items.Add(t.Name+"  ·  "+Usage.TokensText(t.Total)+"  ·  "+t.Stamp.ToString("MM/dd HH:mm")+
-                    (owner==null?"":"  ·  "+owner.Name),owner==record);
+                    (owner==null?"":"  ·  "+usage.Title(owner)),owner==record);
             }
             foreach (var l in record.Links.Where(x=>!ids.Contains(x.Id))) {
                 ids.Add(l.Id); list.Items.Add("已保存 · "+l.Id+"  ·  "+Usage.TokensText(l.Total),true);
@@ -316,7 +375,7 @@ sealed class Details : Form {
         if (windows.SelectedItems.Count!=1) return;
         var row=(Usage.Record)windows.SelectedItems[0].Tag;
         if (row.Key=="?") return;
-        using(var form=new Form {Text="窗口备注",StartPosition=FormStartPosition.CenterParent,
+        using(var form=new Form {Text="自定义名称（留空恢复对话标题）",StartPosition=FormStartPosition.CenterParent,
             FormBorderStyle=FormBorderStyle.FixedDialog,ClientSize=new Size(340,105),Font=Font,
             MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false}) {
             var input=new TextBox {Left=16,Top=14,Width=308,MaxLength=24,Text=row.Name};
@@ -337,7 +396,7 @@ sealed class Details : Form {
         usage=u;
         Text="Codex · 用量明细"; Font=new Font("Microsoft YaHei UI",9.5f);
         BackColor=Color.White; ForeColor=Color.FromArgb(24,40,62);
-        StartPosition=FormStartPosition.CenterScreen; ClientSize=new Size(920,420);
+        StartPosition=FormStartPosition.CenterScreen; ClientSize=new Size(1010,420);
         MinimumSize=new Size(640,330);
         tabs.TabPages.Add("窗口用量"); tabs.TabPages.Add("对话 Token（本地）");
         tabs.TabPages[0].Controls.Add(windows); tabs.TabPages[1].Controls.Add(threads);
@@ -347,12 +406,12 @@ sealed class Details : Form {
         assign.Click+=(s,e)=>Assign();
         windows.SelectedIndexChanged+=(s,e)=>assign.Enabled=windows.SelectedItems.Count==1 && ((Usage.Record)windows.SelectedItems[0].Tag).Key!="?";
         windows.MultiSelect=false;
-        windows.Columns.Add("窗口",160); windows.Columns.Add("Token 总数",125); windows.Columns.Add("最近一次",110);
+        windows.Columns.Add("对话标题",255); windows.Columns.Add("Token 总数",125); windows.Columns.Add("最近一次",110);
         windows.Columns.Add("关联对话",104); windows.Columns.Add("5 小时估算",105); windows.Columns.Add("每周估算",100); windows.Columns.Add("最近记录",168);
         windows.ItemActivate+=(s,e)=>RenameSelected();
         threads.Columns.Add("对话",180); threads.Columns.Add("Token 总数",110); threads.Columns.Add("最近一次",100);
         threads.Columns.Add("输入",95); threads.Columns.Add("其中缓存",94); threads.Columns.Add("输出",90); threads.Columns.Add("最近记录",120);
-        threads.Columns.Add("所属窗口",95);
+        threads.Columns.Add("关联标题",165);
         Controls.Add(tabs); Controls.Add(note);
         tabs.SelectedIndexChanged+=(s,e)=>UpdateData();
         Shown+=(s,e)=>UpdateData();
@@ -364,10 +423,10 @@ sealed class Details : Form {
             windows.BeginUpdate(); windows.Items.Clear();
             foreach (var r in usage.Rows.OrderByDescending(x=>x.Seen)) {
                 bool active=usage.IsActive(r);
-                var item=windows.Items.Add(new ListViewItem(new []{r.Name+(active?"（当前）":""),Usage.TokensText(r.Tokens),
+                var item=windows.Items.Add(new ListViewItem(new []{usage.Title(r)+(active?"（当前）":""),Usage.TokensText(r.Tokens),
                     Usage.TokensText(r.Last),r.Key=="?"?"—":(r.Manual?"手动 ":"自动 ")+r.Links.Count,Usage.Fmt(r.Five),
                     Usage.Fmt(r.Week),new DateTime(r.Seen).ToString("yyyy/MM/dd HH:mm")}));
-                item.Tag=r;
+                item.Tag=r; item.ToolTipText=usage.Title(r);
                 item.Selected=selected==r;
                 if (active) item.ForeColor=Color.Teal;
             }
@@ -381,7 +440,7 @@ sealed class Details : Form {
             foreach (var r in rows) {
                 var owner=usage.Rows.Find(w=>w.Links.Any(l=>l.Id==r.Id));
                 var item=threads.Items.Add(new ListViewItem(new []{r.Name,Usage.TokensText(r.Total),Usage.TokensText(r.Last),r.Input.ToString("N0"),
-                    r.Cached.ToString("N0"),r.Output.ToString("N0"),r.Stamp.ToString("MM/dd HH:mm"),owner==null?"—":owner.Name}));
+                    r.Cached.ToString("N0"),r.Output.ToString("N0"),r.Stamp.ToString("MM/dd HH:mm"),owner==null?"—":usage.Title(owner)}));
                 item.ToolTipText=r.Name+"\n"+r.Id;
             }
             threads.EndUpdate();

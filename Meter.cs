@@ -35,6 +35,7 @@ sealed class Meter : Form {
     IntPtr tracked;
     uint trackedPid;
     string key;
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd,StringBuilder text,int length);
     bool tokenBusy;
     DateTime scanAt;
     async void ScanTokens() {
@@ -67,6 +68,9 @@ sealed class Meter : Form {
             key=hostPid+"-"+started+"-"+host.ToInt64();
         }
         usage.Focus(key);
+        var caption=new StringBuilder(512);
+        GetWindowText(host,caption,caption.Capacity);
+        usage.Caption(caption.ToString());
     }
     void ShowDetails() {
         ScanTokens();
@@ -166,7 +170,7 @@ sealed class Meter : Form {
         follow.Checked=on;
         SyncFocus();
     }
-    const int W=348, H=342;
+    const int W=348, H=368;
     readonly Color ink=Color.FromArgb(24,40,62), muted=Color.FromArgb(83,101,120),
         teal=Color.FromArgb(0,135,112), blue=Color.FromArgb(48,101,209), orange=Color.FromArgb(179,82,12);
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval=1000 };
@@ -365,17 +369,21 @@ sealed class Meter : Form {
         Txt(g,note,19,224,12,local||error!=null?orange:muted);
         Txt(g,"官方用量 ↗",W-20,224,12,blue,false,true);
         Stroke(g,border,1,19,W-19,242);
-        Txt(g,preview?"窗口 1 估算   5h 3%   周 1%":local?"本地记录模式 · 暂停估算":usage.Summary(),19,260,12,ink);
+        using(var font=new Font("Microsoft YaHei UI",14,FontStyle.Bold,GraphicsUnit.Pixel))
+        using(var brush=new SolidBrush(ink))
+        using(var format=new StringFormat { FormatFlags=StringFormatFlags.NoWrap,Trimming=StringTrimming.EllipsisCharacter,LineAlignment=StringAlignment.Center })
+            g.DrawString(preview?"开发 Codex 额度悬浮窗":usage.ActiveName,font,brush,new RectangleF(18,246,232,27),format);
+        Txt(g,preview?"估算   5h 3%   周 1%":local?"本地记录模式 · 暂停估算":usage.Summary(),19,285,12,muted);
         Txt(g,"用量明细 ›",W-20,260,12,blue,true,true);
         var r=usage.Current;
         string sum=preview?"24,600":Usage.TokensText(r==null?null:r.Tokens);
         string last=preview?"1,250":Usage.TokensText(r==null?null:r.Last);
-        using (var fill=new SolidBrush(Color.FromArgb(242,247,251))) g.FillRectangle(fill,15,279,W-30,52);
-        using (var pen=new Pen(border)) g.DrawLine(pen,W/2,288,W/2,321);
-        Txt(g,"Token 总数",26,292,12,muted);
-        Txt(g,"最近一次",188,292,12,muted);
-        Txt(g,sum,26,315,sum.Length>12?13:18,ink,true);
-        Txt(g,last,188,315,last.Length>12?13:18,teal,true);
+        using (var fill=new SolidBrush(Color.FromArgb(242,247,251))) g.FillRectangle(fill,15,305,W-30,52);
+        using (var pen=new Pen(border)) g.DrawLine(pen,W/2,314,W/2,347);
+        Txt(g,"Token 总数",26,318,12,muted);
+        Txt(g,"最近一次",188,318,12,muted);
+        Txt(g,sum,26,341,sum.Length>12?13:18,ink,true);
+        Txt(g,last,188,341,last.Length>12?13:18,teal,true);
     }
     protected override void OnMouseDown(MouseEventArgs e) {
         base.OnMouseDown(e);
