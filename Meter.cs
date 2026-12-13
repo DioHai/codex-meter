@@ -51,7 +51,7 @@ sealed class Meter : Form {
             usage.TokenError="";
         } catch { usage.TokenError="无法读取本地对话统计，已有数据可能过期。"; }
         finally {
-            scanAt=DateTime.UtcNow.AddSeconds(5);
+            scanAt=DateTime.UtcNow.AddSeconds(2);
             tokenBusy=false;
             if (!IsDisposed && (old!=usage.Revision || prior!=usage.TokenError)) {
                 Invalidate();
@@ -369,15 +369,19 @@ sealed class Meter : Form {
         Txt(g,note,19,224,12,local||error!=null?orange:muted);
         Txt(g,"官方用量 ↗",W-20,224,12,blue,false,true);
         Stroke(g,border,1,19,W-19,242);
+        var task=usage.Selected;
+        string title=task==null?"等待对话运行":task.Name;
+        string state=task==null?"未检测到近期任务":task.State+"  ·  "+task.Activity.ToString("HH:mm:ss");
+        if(usage.TokenError!="") { title="无法读取对话"; state="请检查本地记录"; }
+        else if(task!=null && !task.Available) state+="  ·  暂无 Token 记录";
         using(var font=new Font("Microsoft YaHei UI",14,FontStyle.Bold,GraphicsUnit.Pixel))
         using(var brush=new SolidBrush(ink))
         using(var format=new StringFormat { FormatFlags=StringFormatFlags.NoWrap,Trimming=StringTrimming.EllipsisCharacter,LineAlignment=StringAlignment.Center })
-            g.DrawString(preview?"开发 Codex 额度悬浮窗":usage.ActiveName,font,brush,new RectangleF(18,246,232,27),format);
-        Txt(g,preview?"估算   5h 3%   周 1%":local?"本地记录模式 · 暂停估算":usage.Summary(),19,285,12,muted);
+            g.DrawString(preview?"开发 Codex 额度悬浮窗":title,font,brush,new RectangleF(18,246,232,27),format);
+        Txt(g,preview?"运行中  ·  14:30:06":state,19,285,12,task!=null && task.Running?teal:muted);
         Txt(g,"用量明细 ›",W-20,260,12,blue,true,true);
-        var r=usage.Current;
-        string sum=preview?"24,600":Usage.TokensText(r==null?null:r.Tokens);
-        string last=preview?"1,250":Usage.TokensText(r==null?null:r.Last);
+        string sum=preview?"24,600":Usage.TokensText(task==null || !task.Available?null:(long?)task.Total);
+        string last=preview?"1,250":Usage.TokensText(task==null?null:task.Recent);
         using (var fill=new SolidBrush(Color.FromArgb(242,247,251))) g.FillRectangle(fill,15,305,W-30,52);
         using (var pen=new Pen(border)) g.DrawLine(pen,W/2,314,W/2,347);
         Txt(g,"Token 总数",26,318,12,muted);
@@ -437,7 +441,7 @@ sealed class Meter : Form {
         if (args.Length>0 && !auto) {
             try {
                 if (args[0]=="--test") {
-                    Usage.Test();
+                    Usage.Test(); ThreadTotal.CheckSelection();
                     using (var m=new Meter(true)) {
                         m.q=Quota.Test();
                         using (var bmp=new Bitmap(m.Width,m.Height)) {
