@@ -1,0 +1,10 @@
+*.exe
+*.pdb
+*.zip
+*.log
+*.jsonl
+windows.json*
+*.tmp
+.vs/
+obj/
+bin/
